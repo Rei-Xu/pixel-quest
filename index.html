@@ -7014,7 +7014,33 @@ function pGainExp(id, n) {
   return ups;
 }
 function joinPartner(id, lv) { Game.party[id] = { lv, exp: 0, hp: 24 + 6 * lv }; }
-const partnerCanvas = (id, dir, f = 0) => heroCanvasNPC(PARTNERS[id].look(), dir, f);
+// 夥伴的造型（老師 12-11）：自己的頭髮、臉＋身上穿的衣服／帽子／武器／飾品（跟主角同一套圖，男女版照夥伴性別）
+// 沒有圖的裝備（例如夥伴專屬彩虹武器）就維持原本的樣子；換了衣服就拿掉原本畫在衣服上的領結，拿了武器就放下原本手上的書／燈籠
+function partnerLook(id) {
+  const base = PARTNERS[id].look(), q = (typeof peqOf === 'function' && Game.flags) ? peqOf(id) : {};
+  const look = Object.assign({}, base); let worn = '';
+  for (const slot of ['armor', 'hat', 'weapon', 'acc']) {
+    const it = q[slot] != null && bagItem(q[slot]), iid = it && it.id, art = iid && CH[slot] && CH[slot][iid];
+    if (!art) continue;
+    look[slot] = iid; worn += slot[0] + iid + ',';
+    if (slot === 'hat') look.hatPal = null;
+  }
+  if (!worn) return base;
+  const drop = [look.armor !== base.armor && typeof QIAO_TIE !== 'undefined' && QIAO_TIE,
+    look.weapon !== base.weapon && typeof LULU_BOOK_DOWN !== 'undefined' && LULU_BOOK_DOWN,
+    look.weapon !== base.weapon && typeof WEI_LAMP_DOWN !== 'undefined' && WEI_LAMP_DOWN];
+  if (base.extra) look.extra = base.extra.filter(ex => !drop.includes(ex.down));
+  look.npc = base.npc + '#' + worn;   // 快取用：不同穿法分開存
+  return look;
+}
+// 戰鬥裡站著呼吸（老師 12-11）：上半身慢慢往下沉 0～2 點再回來，腳不動；每個人節奏錯開
+const BREATH_PH = { lulu: 1.3, shu: 2.6, qiao: 3.9, wei: 5.2 };
+function drawBreath(g, c, x, y, ph) {
+  const o = Math.round(1 - Math.cos(Game.t * 2.4 + ph));   // 0、1、2
+  g.drawImage(c, 0, 20, 24, 12, x, y + 40, 48, 24);         // 腰以下
+  g.drawImage(c, 0, 0, 24, 20, x, y + o, 48, 40);           // 頭、身體
+}
+const partnerCanvas = (id, dir, f = 0) => heroCanvasNPC(partnerLook(id), dir, f);
 // 怪物（R＝區域等級）
 // mark＝頭上的記號：k＝🎯（敲一下）、dd＝🎯🎯（連敲兩下）、zy＝ㄅ（露露唱咒歌）
 const FOES = {
@@ -7359,12 +7385,14 @@ function battle(opt) {
           const pc = partnerCanvas(id, 'right', lz > 2 ? 1 : 0);
           if (ko) { g.save(); g.filter = 'grayscale(1) brightness(1.6)';   // 調亮：葳葳深藍色的衣服頭髮純灰階會變成一團黑
            g.translate(px0 + 24, py0 + 56); g.rotate(-Math.PI / 2); g.drawImage(pc, -16, -24, 48, 64); g.restore(); g.filter = 'none'; }
-          else g.drawImage(pc, Math.round(px0 + lz), py0 - (lz > 2 ? 2 : 0), 48, 64);
+          else if (lz > 2) g.drawImage(pc, Math.round(px0 + lz), py0 - 2, 48, 64);
+          else drawBreath(g, pc, Math.round(px0 + lz), py0, BREATH_PH[id] || 0);
         }
         if (!(S.heroHurt > 0 && Math.floor(T * 20) % 2)) {
           if (h.hp <= 0 && multi) { g.save(); g.filter = 'grayscale(1)'; g.translate(hx + 24, 168); g.rotate(-Math.PI / 2); g.drawImage(heroCanvas(h, 'right', 0), -16, -24, 48, 64); g.restore(); g.filter = 'none'; }
           else {
-            g.drawImage(heroCanvas(h, 'right', f, Math.floor((T * 24) % 70), heroSway(false)), Math.round(hx), 112, 48, 64);
+            const hc = heroCanvas(h, 'right', f, Math.floor((T * 24) % 70), heroSway(false));
+            if (f || S.dash) g.drawImage(hc, Math.round(hx), 112, 48, 64); else drawBreath(g, hc, Math.round(hx), 112, 0);
             // 雲朵弓：戰鬥裡弓拿在前面（弓背朝敵人），射箭時往後一頓
             if (h.weapon === 'cloudbow') { if (!S.bowIc) S.bowIc = ICONS.cloudbow(); g.save(); g.translate(Math.round(hx) + 56 - (S.recoil > 0 ? 3 : 0), 138); g.scale(-1, 1); g.drawImage(S.bowIc, 0, 0, 28, 28); g.restore(); }
           }
@@ -11813,6 +11841,8 @@ function equipPage(page) {
   };
   const paint = () => {
     paintStats(); if (!spinning) drawDoll();
+    // 夥伴換了裝備：上面的頭像也跟著換（老師 12-11 夥伴跟著裝備換造型）
+    for (const c of whos.children) { const id = c.dataset.id, pf = c.querySelector('canvas'); if (pf && id) portrait(id === 'hero' ? h : { portrait: () => partnerCanvas(id, 'down', 0) }, pf); }
     // 這個人身上的四格
     slots.innerHTML = '';
     for (const [k, n] of SLOTS) {
