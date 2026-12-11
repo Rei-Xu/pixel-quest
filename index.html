@@ -7013,7 +7013,7 @@ function pGainExp(id, n) {
   if (ups) p.hp = pMax(id);
   return ups;
 }
-function joinPartner(id, lv) { Game.party[id] = { lv, exp: 0, hp: 24 + 6 * lv }; }
+function joinPartner(id, lv) { Game.party[id] = { lv, exp: 0, hp: 24 + 6 * lv + boostOf('hp') }; }
 // 夥伴的造型（老師 12-11）：自己的頭髮、臉＋身上穿的衣服／帽子／武器／飾品（跟主角同一套圖，男女版照夥伴性別）
 // 沒有圖的裝備（例如夥伴專屬彩虹武器）就維持原本的樣子；換了衣服就拿掉原本畫在衣服上的領結，拿了武器就放下原本手上的書／燈籠
 function partnerLook(id) {
@@ -11820,7 +11820,7 @@ function equipPage(page) {
     drawDoll(); spinning = false;
   };
   const slotOf = k => who === 'hero' ? (b.eq[k] != null && h[k] ? b.eq[k] : null) : (peqOf(who)[k] != null ? peqOf(who)[k] : null);
-  const tagOf = u => { const o = ownerOf(u); return o ? pName(o).slice(0, 1) : ''; };
+  const tagOf = u => { const o = ownerOf(u); return !o ? '' : o === 'hero' ? '我' : pName(o).slice(-1); };
   const FL = [['all', '全部'], ['hat', '帽子'], ['weapon', '武器'], ['armor', '防具'], ['acc', '飾品'], ['item', '道具']];
   for (const [k, n] of FL) { const fb = el('button', 'btn' + (k === 'all' ? ' on' : ''), n); fb.onclick = () => { sfx('click'); filter = k; [...flt.children].forEach(c => c.classList.toggle('on', c === fb)); paint(); }; flt.append(fb); }
   // 選人：點頭像換成看那個人的裝備
@@ -24171,7 +24171,8 @@ async function roamTown(at) {
   const post = makeNPC('postman', POST_AT[0], POST_AT[1], { post: true });
   World.npcs.push(baker, ...folks);
   if (c.st < 2) World.npcs.push(lulu);
-  if (c.st >= 3) { World.npcs.push(post); World.props.push(questMarkProp(post, () => c.st === 5 || (c.st >= 6 && q.s3 === 0) || (Game.quest.s7b || 0) === 1 ? '!' : s3Ready() ? '?' : '')); }
+  const addPost = () => { World.npcs.push(post); World.props.push(questMarkProp(post, () => c.st === 5 || (c.st >= 6 && q.s3 === 0) || (Game.quest.s7b || 0) === 1 ? '!' : s3Ready() ? '?' : '')); };
+  if (c.st >= 3) addPost();
   // 說不出話的「……」泡泡；打倒鴉王以後換成唱歌的音符
   World.props.push({ x: 0, y: 99, vivid: true, draw(g, ox, oy) {
     if (col()) return;
@@ -24181,7 +24182,8 @@ async function roamTown(at) {
   World.props.push({ x: 0, y: 99, vivid: true, draw(g, ox, oy) { if (col()) singers.draw(g, ox, oy); } });
   // 塔門旁邊的寶箱＋塔門上的鎖
   const chest = chestProp(CHEST_AT[0], CHEST_AT[1]); chest.open = !!c.key;
-  if (c.st >= 3) World.props.push(chest, towerLockProp(TOWER_DOOR[0], TOWER_DOOR[1] - 1, () => !!c.key));
+  const addChest = () => World.props.push(chest, towerLockProp(TOWER_DOOR[0], TOWER_DOOR[1] - 1, () => !!c.key));
+  if (c.st >= 3) addChest();
   // 支線 3：還沒送的信，收信人家門口飄一個小信封
   World.props.push({ x: 0, y: 99, vivid: true, draw(g, ox, oy) {
     if (q.s3 !== 1) return;
@@ -24191,7 +24193,14 @@ async function roamTown(at) {
   buildTownFoes();
   const now = performance.now();
   for (const m of TW.town) if (!m.alive && now - m.deadAt > RESPAWN) { m.alive = true; m.x = m.hx; m.y = m.hy; m.px = m.x * TS; m.py = m.y * TS; }
-  if (c.st === 3) World.npcs.push(...TW.town.filter(m => m.alive));
+  const addFoes = () => World.npcs.push(...TW.town.filter(m => m.alive));
+  if (c.st === 3) addFoes();
+  // 教學戰打完（st 變 3）當場就把局長、寶箱、塔門鎖、小怪放進地圖，不用離開鎮上再回來（老師 12-11）
+  const addStage3 = () => {
+    const t = performance.now();
+    for (const m of TW.town) if (World.near(m.hx, m.hy, 2)) { m.alive = false; m.deadAt = t; }
+    addPost(); addChest(); addFoes();
+  };
   const goal = () => c.st < 1 ? BAKER_AT : c.st < 2 ? LULU_AT : c.st < 3 ? null : c.st < 4 ? (c.key ? [TOWER_DOOR[0], TOWER_DOOR[1]] : [CHEST_AT[0] - 1, CHEST_AT[1]])
     : c.st < 5 ? [BAKER_AT[0] + 1, BAKER_AT[1]] : c.st < 6 ? [POST_AT[0] - 1, POST_AT[1]]
     : q.s3 === 1 ? (() => { const i = q.s3d.findIndex(d => !d); return i >= 0 ? [S3_LETTERS[i].door[0], S3_LETTERS[i].door[1] + 1] : [POST_AT[0] - 1, POST_AT[1]]; })() : h1TownGoal();
@@ -24201,6 +24210,8 @@ async function roamTown(at) {
   const stopHint = roamHint();
   if (c.st < 1 && !c.intro) { c.intro = 1; World.canMove = false; await ln2(1, 2); toast(C2_TOWN.goBaker, 2600); }
   if (c.lostMsg) { c.lostMsg = 0; World.canMove = false; await Dialog.say('啾啾', C2B.rest); }
+  // 露露加入後、教學戰打完前關掉網頁（st 停在 2）：繼續冒險時從教學戰接下去，不然會卡關（老師 12-11）
+  if (c.st === 2) { World.canMove = false; await townFightTut(c); addStage3(); World.goal = goal(); }
   World.idle = 0; World.canMove = true;
   return new Promise(res => {
     const offs = []; let busy = false, alive = true, chirp = null;
@@ -24224,7 +24235,7 @@ async function roamTown(at) {
     offs.push(World.on('meet', n => {
       if (n.baker) lock(() => c.st < 1 ? bakerNote(c) : c.st === 4 ? bakerFinale(c) : Dialog.say(...(col() ? C2B.bakerSing : ['麵包叔叔', C2_TOWN.silentSing])));
       else if (n.folk) lock(async () => { const i = folks.indexOf(n); if (col()) return Dialog.say(...(i === 1 ? C2B.folkSing2 : C2B.folkSing)); await Dialog.say('鎮民', i < 2 ? C2_GOSSIP[i][1] : C2_TOWN.silent); });
-      else if (n.lulu && c.st === 1) lock(async () => { await meetLulu(c, lulu); });
+      else if (n.lulu && c.st === 1) lock(async () => { await meetLulu(c, lulu); if (c.st === 3) addStage3(); });
       else if (n.lulu) lock(() => ln2(6));
       else if (n.post) lock(() => talkPost(c));
     }));
