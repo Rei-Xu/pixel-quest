@@ -45,6 +45,8 @@ canvas.px{image-rendering:pixelated}
 .chirp canvas{width:24px;height:20px;flex:none;margin-top:2px}
 .chirp .say{background:var(--paper);border:1px solid var(--ink);box-shadow:1px 1px 0 var(--ink);padding:3px 5px 2px;white-space:nowrap}
 .chirp.err .say{background:#fbe0dc;border-color:var(--bad);color:#7a1d22}
+#talktip{position:absolute;padding:2px 5px 1px;font-size:11px;white-space:nowrap;pointer-events:none;z-index:29}
+#talktip b{color:var(--red)}
 .chirp.pop{animation:pop .35s steps(4)}
 @keyframes pop{0%{transform:translateY(4px)}50%{transform:translateY(-3px)}100%{transform:none}}
 .mouseico{display:inline-block;vertical-align:-2px;margin-right:1px}
@@ -673,12 +675,18 @@ paintMute();
 
 // ---------- 鍵盤 ----------
 const ARROWS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+// WASD 也能走（老師 12-11）：看實體按鍵 e.code，開著注音輸入法也認得
+const WASD = { KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right' };
+function dirOf(e) { return ARROWS[e.key] || WASD[e.code]; }
 const DIRV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 const Keys = { held: [], listeners: new Set() };
 function typing() { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'); }
 addEventListener('keydown', e => {
   if (typing()) return;
-  const d = ARROWS[e.key];
+  // 按著 Ctrl 時不當成走路，才不會跟 Ctrl＋C／V／A 打架
+  const d = e.ctrlKey || e.altKey || e.metaKey ? undefined : dirOf(e);
+  // 地圖上按空白鍵是「說話」，不要讓剛剛點過的按鈕（靜音、選單）又被按一次
+  if (e.code === 'Space' && Game.scene === World && World.canMove) e.preventDefault();
   if (d) {
     e.preventDefault();
     if (!e.repeat && !Keys.held.includes(d)) Keys.held.push(d);
@@ -686,7 +694,7 @@ addEventListener('keydown', e => {
   if (!e.repeat) Keys.listeners.forEach(f => f('down', e, d));
 });
 addEventListener('keyup', e => {
-  const d = ARROWS[e.key];
+  const d = dirOf(e);
   if (d) Keys.held = Keys.held.filter(x => x !== d);
   Keys.listeners.forEach(f => f('up', e, d));
 });
@@ -2058,6 +2066,7 @@ const WALK_ERR = {
   over: '走過頭了，按一下就放開。',
 };
 const WALK_DONE = ['啾啾', '好棒！想去哪裡，就按那個方向。'];
+const WALK_DONE2 = ['啾啾', '鍵盤的 W、A、S、D 也能走路喔！'];
 // 點一下教學關（劇本第 3 幕【教學關】）
 const CLICK_STEPS = [
   { say: '手放在滑鼠上，輕輕移動看看。', short: '移動滑鼠' },
@@ -2112,7 +2121,11 @@ const ORCHARD = {
 // 系統提醒（啾啾 3 秒提醒規則）
 const HINT = {
   talk: '點一下滑鼠左鍵，繼續看對話喔！',
-  roam: '按方向鍵，跟著黃色箭頭走！右下角小地圖也看得到。',
+  talkNext: '按空白鍵或點左鍵，繼續看對話喔！',
+  talkKey: '<b>空白鍵</b> 說話',
+  talkFar: '走到旁邊再說話喔！',
+  talkTo: '按空白鍵，或點一下旁邊的人說話！',
+  roam: '按方向鍵或 WASD，跟著黃色箭頭走！右下角小地圖也看得到。',
   choose: '點一下你想要的那一個。',
   wear: '點一下「立刻穿上」。',
   knot: '點一下灰色的藤結。',
@@ -5169,7 +5182,7 @@ const SKT10_L = {
 };
 
 /* ---- engine/world.js ---- */
-// 地圖場景：方向鍵走格子、鏡頭、NPC、事件、灰色世界
+// 地圖場景：方向鍵／WASD 走格子、鏡頭、NPC、事件、灰色世界
 'use strict';
 const STEP_TIME = 0.20;
 
@@ -5220,7 +5233,8 @@ const World = {
       this.bumpCD = 0.35; this.shake = 0.12;
       const hit = { x: tx, y: ty, tile: this.tile(tx, ty), npc: this.npcAt(tx, ty) };
       if (!hit.npc && hit.tile !== 'D' && !this.props.some(q => q.x === tx && q.y === ty)) sfx('bump', 0.35);
-      this.emit('bump', hit);
+      // 村民要按空白鍵或點滑鼠才說話，撞到不說（老師 12-11）；怪物、門、箱子、櫃台照舊
+      if (!(hit.npc && hit.npc.meet) || window.__autoTalk) this.emit('bump', hit);
     }
     return false;
   },
@@ -5262,8 +5276,59 @@ const World = {
   spots: [],
   // 打倒怪物的地方：一個彩色的圓圈擴散，然後又縮回去（life 秒）；life＝0 就一直擴大
   colorSpot(px, py, life = 2.4, maxR = 60) { this.spots.push({ x: px, y: py, t: 0, life, maxR }); },
-  // 走到 NPC 旁邊，對話自己跳出來（離開再回來才會再說）
+  // ---------- 跟人說話（老師 12-11）：站在人物上下左右一格，按空白鍵或點滑鼠才說；經過不會說 ----------
+  canTalk() { return Game.scene === this && this.canMove && !this.p.moving && !Dialog.busy && !overlayOpen(); },
+  // 旁邊可以說話的人；同時有兩個時選面對的那一個
+  talkTarget() {
+    const p = this.p, [dx, dy] = DIRV[p.dir];
+    const list = this.npcs.filter(n => n.meet && this.near(Math.round(n.x), Math.round(n.y)));
+    return list.find(n => Math.round(n.x) === p.x + dx && Math.round(n.y) === p.y + dy) || list[0] || null;
+  },
+  talk(n) {
+    const p = this.p, dx = Math.round(n.x) - p.x, dy = Math.round(n.y) - p.y;
+    const d = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    if (dx || dy) p.dir = d;
+    this.idle = 0;
+    if (n.meet) this.emit('meet', n);
+    // 有的人只接「撞到」（局長、小狐狸、櫃台老闆）：還沒有人接手就再發一次
+    if (this.canMove) this.emit('bump', { x: Math.round(n.x), y: Math.round(n.y), tile: this.tile(Math.round(n.x), Math.round(n.y)), npc: n });
+    if (this.canMove) n._quiet = true;   // 現在沒有話要說：先不顯示頭上的提示
+  },
+  // 空白鍵：旁邊有人＝說話；沒有人＝碰一下面前的東西（櫃台、門、箱子）
+  pressSpace() {
+    if (!this.canTalk()) return;
+    const n = this.talkTarget();
+    if (n) return this.talk(n);
+    const p = this.p, [dx, dy] = DIRV[p.dir], x = p.x + dx, y = p.y + dy;
+    if (!this.passable(x, y)) { this.idle = 0; this.emit('bump', { x, y, tile: this.tile(x, y), npc: this.npcAt(x, y) }); }
+  },
+  clickTalk(e) {
+    if (e._dlg || e.button !== 0 || !this.canTalk() || (e.target.closest && e.target.closest('button,.box'))) return;
+    const [sx, sy] = toStage(e.clientX, e.clientY), wx = sx + this.cam[0], wy = sy + this.cam[1];
+    const n = this.npcs.find(q => (q.meet || q.counter) && wx >= q.x * TS - 4 && wx <= q.x * TS + 20 && wy >= q.y * TS - 16 && wy <= q.y * TS + 16);
+    if (!n) return;
+    if (this.near(Math.round(n.x), Math.round(n.y), n.counter ? 2 : 1)) return this.talk(n);
+    sfx('bump', 0.3); this._far = performance.now() + 1800; this._farN = n;
+  },
+  // 頭上的小字：「空白鍵 說話」（太遠點他時＝「走到旁邊再說話」）
+  paintTalk() {
+    let t = document.getElementById('talktip');
+    if (!t) { t = el('div', 'box'); t.id = 'talktip'; UI.append(t); }
+    const near = this.talkTarget();
+    for (const q of this.npcs) if (q._quiet && q !== near) q._quiet = false;
+    const far = !near && this._farN && performance.now() < this._far && this.npcs.includes(this._farN) ? this._farN : null;
+    const n = this.map && this.canTalk() ? (near && !near._quiet ? near : far) : null;
+    t.classList.toggle('hide', !n);
+    if (!n) return;
+    const html = far ? HINT.talkFar : HINT.talkKey;
+    if (t._h !== html) { t._h = html; t.innerHTML = html; }
+    const [x, y] = this.screen(n.x * TS + 8, n.y * TS - 18);
+    t.style.left = clamp(Math.round(x - t.offsetWidth / 2), 2, W - t.offsetWidth - 2) + 'px';
+    t.style.top = clamp(y - t.offsetHeight - (n.talkUp || 0), 2, H - 20) + 'px';
+  },
+  // 只有舊的自動試玩腳本（window.__autoTalk）才走近就說話
   checkNear() {
+    if (!window.__autoTalk) return;
     for (const n of this.npcs) {
       const isNear = n.meet && this.near(n.x, n.y);
       if (isNear && !n._near) { n._near = true; this.emit('meet', n); }
@@ -5394,6 +5459,11 @@ const World = {
   },
 };
 
+Keys.listeners.add((e, ev) => { if (e === 'down' && ev.code === 'Space') World.pressSpace(); });
+stage.addEventListener('pointerdown', e => World.clickTalk(e));
+// 等全部程式都載入才開始（單檔裡 Dialog 在後面，太早碰會整個打不開）
+requestAnimationFrame(function talkLoop() { if (World.map) World.paintTalk(); requestAnimationFrame(talkLoop); });
+
 function drawSky(g, ox, oy, kind) {
   const gr = g.createLinearGradient(0, 0, 0, H);
   if (kind === 'sunset' && typeof Hill !== 'undefined' && Hill.dusk > 0.5) { gr.addColorStop(0, '#6E4A8C'); gr.addColorStop(0.45, '#F2704A'); gr.addColorStop(1, '#FFB070'); }
@@ -5438,7 +5508,7 @@ function makeNPC(id, x, y, opt = {}) {
 }
 
 /* ---- engine/dialog.js ---- */
-// 對話框（點左鍵往下）、選擇、啾啾小對話框
+// 對話框（點左鍵或按空白鍵往下）、選擇、啾啾小對話框
 'use strict';
 
 // 滑鼠小圖：左鍵塗紅
@@ -5508,6 +5578,7 @@ const Dialog = {
   say(who, text, opt = {}) {
     if (!this.box) this.build();
     const box = this.box;
+    if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur();
     UI.append(box); UI.append(this.talkChirp.el);
     const name = who === '小信使' ? (Game.hero.name || '小信使') : who;
     const fc = who === '小信使' ? portrait(Game.hero) : (FACE[who] ? FACE[who]() : null);
@@ -5528,14 +5599,25 @@ const Dialog = {
       const finish = () => { done = true; clearInterval(tick); this.txt.textContent = text; this.more.classList.remove('hide'); waitT = performance.now(); };
       const remind = setInterval(() => {
         if (done && performance.now() - waitT > 3000) {
-          this.talkChirp.show(mouseIcon() + HINT.talk, { at: [W - 120, H - 80] });
+          this.talkChirp.show(mouseIcon() + HINT.talkNext, { at: [W - 120, H - 80] });
         }
       }, 250);
       const click = e => {
         if (e.button !== 0 || e.target.closest('#topbtns')) return;
         e.preventDefault();
+        e._dlg = true;   // 這一下是用來看對話的，地圖不要又當成「點人物說話」
+        next();
+      };
+      // 空白鍵也能往下（老師 12-11）。一定要擋住後面的監聽：不然關掉最後一句的同一下，又會跟同一個人重新說話
+      const key = e => {
+        if (e.code !== 'Space' || e.isComposing || typing()) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) next();
+      };
+      const next = () => {
         if (!done) { finish(); return; }
         stage.removeEventListener('pointerdown', click, true);
+        removeEventListener('keydown', key, true);
         clearInterval(remind); this.talkChirp.hide();
         sfx('talk', 0.3);
         this.busy = false;
@@ -5544,6 +5626,7 @@ const Dialog = {
         res();
       };
       stage.addEventListener('pointerdown', click, true);
+      addEventListener('keydown', key, true);
     });
   },
   async lines(...nums) { for (const n of nums) { const [w, t] = L0[n]; await this.say(w, t, { keep: n !== nums[nums.length - 1] }); } },
@@ -5734,7 +5817,7 @@ async function walkTutorial() {
   W_.goal = null;
   chirp.el.remove(); pad.remove(); list.remove();
   sfx('win', 0.5);
-  if (how !== 'skip') await Dialog.say(...WALK_DONE);
+  if (how !== 'skip') { await Dialog.say(...WALK_DONE); await Dialog.say(...WALK_DONE2); }
 }
 
 function doorOpenProp(x, y) {
@@ -13166,7 +13249,7 @@ function singBubbles(list) {
 // ---------- 頭上的「！」「？」（支線可以接／可以回報） ----------
 function questMarkProp(n, markFn) {
   return { x: n.x, y: 99, vivid: true, draw(g, ox, oy) {
-    const mark = markFn(); if (!mark) return;
+    const mark = markFn(); n.talkUp = mark ? 18 : 0; if (!mark) return;
     const X = n.x * TS + ox + 3, Y = n.y * TS + oy - 34 + (Math.floor(Game.t * 3) % 2);
     g.fillStyle = INK; g.fillRect(X - 1, Y - 1, 12, 14); g.fillStyle = '#F2C84B'; g.fillRect(X, Y, 10, 12);
     g.font = '11px "XinFeng Pixel"'; g.fillStyle = INK; g.textAlign = 'center'; g.fillText(mark === '!' ? '！' : '？', X + 5, Y + 10); g.textAlign = 'start';
@@ -22485,7 +22568,7 @@ function roamHint() {
     if (!alive) return;
     if (World.canMove && !Dialog.busy && World.idle > 3 && World.goal) {
       const [sx, sy] = World.screen(World.p.px + 8, World.p.py - 18);
-      chirp.show(HINT.roam); chirp.place(sx, sy);
+      chirp.show(World.talkTarget() ? HINT.talkTo : HINT.roam); chirp.place(sx, sy);
     } else if (!chirp.el.classList.contains('hide')) chirp.hide();
     requestAnimationFrame(loop);
   })();
@@ -22590,7 +22673,7 @@ async function prologue() {
   World.canMove = true;
   const met = {};
   const offMeet = World.on('meet', async n => {
-    if (met[n.id] || !['granny', 'shepherd'].includes(n.id)) return;
+    if (!['granny', 'shepherd'].includes(n.id)) return;
     met[n.id] = true; World.canMove = false;
     while (World.p.moving) await sleep(16);
     if (n.id === 'granny') await Dialog.lines(4, 5);
@@ -22991,7 +23074,7 @@ function questMark(npc) {
   const d0 = npc.draw;
   npc.draw = function (g, ox, oy) {
     d0.call(this, g, ox, oy);
-    const q = Game.quest; if (q.s1 === 2) return;
+    const q = Game.quest; this.talkUp = q.s1 === 2 ? 0 : 18; if (q.s1 === 2) return;
     const n = q.seeds.filter(Boolean).length, ready = q.s1 === 1 && n >= 5;
     const col = q.s1 === 0 ? '#FFFFFF' : ready ? RAINBOW[Math.floor(Game.t * 6) % 7] : '#F2C84B';
     const X = this.x * TS + ox + 3, Y = this.y * TS + oy - 30 + (Math.floor(Game.t * 3) % 2);
@@ -24633,6 +24716,7 @@ function newSkillBox() {
     const tip = el('div', 'tip', NEW_SKILL3.tip);
     const btn = el('button', 'btn big', '好');
     box.append(pf, info, tip, btn); UI.append(box);
+    btn.focus();   // 空白鍵也能按「好」
     sfx('get', 0.6); setTimeout(() => sfx('leaf', 0.5), 300);
     const chirp = new Chirp();
     const at = () => { const r = btn.getBoundingClientRect(); return toStage(r.left + r.width / 2, r.top); };
@@ -25931,6 +26015,7 @@ function newSkillBox4(o) {
     const tip = el('div', 'tip', o.tip);
     const btn = el('button', 'btn big', '好');
     box.append(pf, info, tip, btn); UI.append(box);
+    btn.focus();   // 空白鍵也能按「好」
     sfx('get', 0.6); setTimeout(() => sfx('leaf', 0.5), 300);
     const chirp = new Chirp();
     const at = () => { const r = btn.getBoundingClientRect(); return toStage(r.left + r.width / 2, r.top); };
@@ -34062,7 +34147,7 @@ function vhArrowLock() {
     const IW = idleWatch({ remind() { msg.textContent = VH_L.boxHow; cells[i] && cells[i].classList.add('blink'); }, demo() { cells[i] && cells[i].classList.add('blink'); } });
     const end = ok => { removeEventListener('keydown', onKey, true); IW.stop(); box.remove(); res(ok); };
     const onKey = e => {
-      const d = ARROWS[e.key]; if (!d) return;
+      const d = dirOf(e); if (!d) return;
       e.preventDefault(); e.stopImmediatePropagation(); IW.reset(); cells.forEach(c => c.classList.remove('blink'));
       if (d === seq[i]) {
         i++; sfx('click'); paint();
@@ -34087,6 +34172,7 @@ async function roamVShop(id, at, opt) {
   World.load(id, ...at); World.fog = [];
   const f = vhF(), KX = 7, KY = 3, FRONT = [KX, KY + 2];
   const keeper = opt.keeper ? opt.keeper(KX, KY) : makeNPC(opt.npc, KX, KY, { meet: false });   // 雲朵老闆娘是一朵雲：自己畫（game/vp.js）
+  keeper.counter = true;   // 隔著櫃台也能用滑鼠點老闆說話（老師 12-11）
   World.npcs.push(keeper);
   World.props.push(vhCounterProp());
   const seenKey = 'shop_' + id;
